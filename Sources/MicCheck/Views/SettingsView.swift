@@ -37,12 +37,9 @@ struct SettingsView: View {
                 .font(.body)
                 .scrollContentBackground(.hidden)
                 .padding(10)
-                .frame(minHeight: 86)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(.separator.opacity(0.45), lineWidth: 1)
-                }
+                .frame(minHeight: 86, maxHeight: 220)
+                .fixedSize(horizontal: false, vertical: false)
+                .cardStyle(cornerRadius: Theme.controlCornerRadius, fillOpacity: 0.5)
 
             HStack {
                 Button("Reset to Default") {
@@ -68,17 +65,22 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Quality score")
                     .font(.title3.weight(.semibold))
-                Text("A transparent, local 0–100 heuristic. No recording is uploaded or sent to an AI service.")
+                Text("0–100, computed on-device from the five measurements below. No model, no upload.")
                     .foregroundStyle(.secondary)
             }
 
             VStack(spacing: 0) {
                 ForEach(Array(scoringConfiguration.components.enumerated()), id: \.element.id) { index, component in
                     HStack(alignment: .top, spacing: 14) {
-                        Text(component.weight, format: .percent.precision(.fractionLength(0)))
-                            .font(.headline.monospacedDigit())
-                            .foregroundStyle(.tint)
-                            .frame(width: 52, alignment: .trailing)
+                        VStack(alignment: .trailing, spacing: 0) {
+                            Text("\(Int((component.weight * 100).rounded()))")
+                                .font(.headline.monospacedDigit())
+                            Text("pts")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .foregroundStyle(.tint)
+                        .frame(width: 52, alignment: .trailing)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(component.name)
                                 .font(.headline)
@@ -96,15 +98,7 @@ struct SettingsView: View {
                 }
             }
             .padding(.horizontal, 14)
-            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
-
-            Text("Signal extraction and scoring policy are separate modules, so weights and thresholds can be tested or revised without touching recording code.")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-
-            Text("Current calibration: useful SNR starts at 6 dB and reaches full credit at 30 dB; voice level is rewarded from −30 to −12 dBFS; clipping risk is flagged above −8 dBFS or 0.1% clipped samples.")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
+            .cardStyle(cornerRadius: Theme.rowCornerRadius, fillOpacity: 0.35)
         }
     }
 }

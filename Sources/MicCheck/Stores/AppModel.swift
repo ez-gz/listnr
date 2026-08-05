@@ -5,7 +5,7 @@ import Observation
 @MainActor
 @Observable
 final class AppModel {
-    enum Screen {
+    enum Screen: Equatable {
         case library
         case recording
     }
@@ -25,7 +25,6 @@ final class AppModel {
     }
 
     static let recordingDuration: TimeInterval = 9
-    static let minimumRecordingDuration: TimeInterval = RecordingAnalyzer.minimumUsableDuration
     static let defaultPhrase = "Today I am checking which microphone makes my voice sound the clearest."
     private static let recordingPhraseKey = "recordingPhrase"
     private static let libraryScopeKey = "libraryScope"
@@ -37,11 +36,13 @@ final class AppModel {
     private let analyzer = RecordingAnalyzer()
     private let localStore: LocalStore?
     private var player: AVAudioPlayer?
+    private var playerDelegate: PlaybackDelegate?
     private var recordingTask: Task<Void, Never>?
 
     var screen: Screen = .library
     var microphones: [Microphone] = []
     var samples: [MicrophoneSample] = []
+    var playingSampleID: UUID?
     var selectedMicrophoneID: String?
     var environmentText = ""
     var selectedEnvironment: String? {
@@ -62,6 +63,7 @@ final class AppModel {
     private(set) var recordingPhrase = defaultPhrase
     var isRecording = false
     var isFinishingRecording = false
+    var isCancellingRecording = false
     var recordingStartedAt: Date?
     var defaultInputID: AudioDeviceID?
     var statusMessage: String?
@@ -114,25 +116,28 @@ final class AppModel {
         }
     }
 
-    var displayedSamples: [MicrophoneSample] {
+    /// Every recording, collapsed to one entry per (microphone, environment) pairing so
+    /// re-recording the same setup doesn't produce duplicate rows in the ranked list.
+    var displayedGroups: [SampleGroup] {
         let filtered = samples.filter { sample in
             guard libraryScope == .environment else { return true }
             guard let selectedEnvironment else { return true }
             return sample.environment == selectedEnvironment
         }
+        let groups = SampleGroup.grouping(filtered)
 
         switch rankingMode {
         case .quality:
-            return filtered.sorted {
-                if $0.measurements.score == $1.measurements.score {
-                    return $0.createdAt > $1.createdAt
+            return groups.sorted {
+                if $0.current.measurements.score == $1.current.measurements.score {
+                    return $0.current.createdAt > $1.current.createdAt
                 }
-                return $0.measurements.score > $1.measurements.score
+                return $0.current.measurements.score > $1.current.measurements.score
             }
         case .personal:
-            return filtered.sorted {
-                let leftRank = libraryScope == .global ? $0.globalRank : $0.manualRank
-                let rightRank = libraryScope == .global ? $1.globalRank : $1.manualRank
+            return groups.sorted {
+                let leftRank = libraryScope == .global ? $0.current.globalRank : $0.current.manualRank
+                let rightRank = libraryScope == .global ? $1.current.globalRank : $1.current.manualRank
                 switch (leftRank, rightRank) {
                 case let (left?, right?) where left != right:
                     return left < right
@@ -141,10 +146,10 @@ final class AppModel {
                 case (nil, _?):
                     return false
                 default:
-                    if $0.measurements.score == $1.measurements.score {
-                        return $0.createdAt > $1.createdAt
+                    if $0.current.measurements.score == $1.current.measurements.score {
+                        return $0.current.createdAt > $1.current.createdAt
                     }
-                    return $0.measurements.score > $1.measurements.score
+                    return $0.current.measurements.score > $1.current.measurements.score
                 }
             }
         }
@@ -214,8 +219,17 @@ final class AppModel {
     }
 
     func endRecording() {
-        guard isRecording, !isFinishingRecording else { return }
+        guard isRecording, !isFinishingRecording, !isCancellingRecording else { return }
         isFinishingRecording = true
+        recordingTask?.cancel()
+    }
+
+    /// Stops and discards the in-progress take: no analysis, no save, nothing added to the
+    /// library. Unlike `endRecording()`, this is available immediately — it doesn't need the
+    /// minimum room-tone window since it never has to produce a real measurement.
+    func cancelRecording() {
+        guard isRecording, !isFinishingRecording, !isCancellingRecording else { return }
+        isCancellingRecording = true
         recordingTask?.cancel()
     }
 
@@ -226,6 +240,7 @@ final class AppModel {
             return
         }
 
+        stopPlayback()
         let sampleID = UUID()
         let environment = normalizedEnvironment
         do {
@@ -242,6 +257,7 @@ final class AppModel {
             defer {
                 isRecording = false
                 isFinishingRecording = false
+                isCancellingRecording = false
                 recordingStartedAt = nil
             }
 
@@ -250,8 +266,21 @@ final class AppModel {
                 to: url,
                 duration: Self.recordingDuration
             )
+
+            if isCancellingRecording {
+                try? FileManager.default.removeItem(at: url)
+                statusMessage = "Recording canceled."
+                screen = .library
+                return
+            }
+
             isFinishingRecording = true
             let measurements = try analyzer.analyze(url)
+            // Re-recording the same mic in the same room supersedes the previous take rather
+            // than starting fresh, so it inherits that take's place in the manual ordering.
+            let previousVersion = samples
+                .filter { $0.microphoneID == microphone.id && $0.environment == environment }
+                .max { $0.createdAt < $1.createdAt }
             let sample = MicrophoneSample(
                 id: sampleID,
                 microphoneID: microphone.id,
@@ -260,7 +289,8 @@ final class AppModel {
                 environment: environment,
                 createdAt: Date(),
                 measurements: measurements,
-                manualRank: nil
+                manualRank: previousVersion?.manualRank,
+                globalRank: previousVersion?.globalRank
             )
             try localStore.save(sample)
             samples.insert(sample, at: 0)
@@ -277,12 +307,52 @@ final class AppModel {
     }
 
     func play(_ sample: MicrophoneSample) {
+        if playingSampleID == sample.id {
+            stopPlayback()
+            return
+        }
         do {
+            let newPlayer = try AVAudioPlayer(contentsOf: sample.recordingURL)
+            let delegate = PlaybackDelegate { [weak self] in
+                self?.handlePlaybackFinished(sampleID: sample.id)
+            }
+            newPlayer.delegate = delegate
             player?.stop()
-            player = try AVAudioPlayer(contentsOf: sample.recordingURL)
-            player?.play()
+            player = newPlayer
+            playerDelegate = delegate
+            playingSampleID = sample.id
+            newPlayer.play()
         } catch {
             errorMessage = "The sample could not be played: \(error.localizedDescription)"
+        }
+    }
+
+    func stopPlayback() {
+        player?.stop()
+        player = nil
+        playerDelegate = nil
+        playingSampleID = nil
+    }
+
+    private func handlePlaybackFinished(sampleID: UUID) {
+        guard playingSampleID == sampleID else { return }
+        stopPlayback()
+    }
+
+    func delete(_ sample: MicrophoneSample) {
+        if playingSampleID == sample.id {
+            stopPlayback()
+        }
+        do {
+            try localStore?.delete(sampleID: sample.id)
+            try? FileManager.default.removeItem(at: sample.recordingURL)
+            samples.removeAll { $0.id == sample.id }
+            if let selectedEnvironment, !availableEnvironments.contains(selectedEnvironment) {
+                self.selectedEnvironment = nil
+            }
+            statusMessage = "Deleted the \(sample.microphoneName) recording."
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -321,7 +391,7 @@ final class AppModel {
         guard rankingMode == .personal, draggedID != targetID else { return }
         if libraryScope == .environment, selectedEnvironment == nil { return }
 
-        var ordered = displayedSamples
+        var ordered = displayedGroups.map(\.current)
         guard
             let source = ordered.firstIndex(where: { $0.id == draggedID }),
             let originalTarget = ordered.firstIndex(where: { $0.id == targetID })
@@ -360,5 +430,19 @@ final class AppModel {
 
     private var normalizedEnvironment: String {
         environmentText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private final class PlaybackDelegate: NSObject, AVAudioPlayerDelegate {
+    private let onFinish: () -> Void
+
+    init(onFinish: @escaping () -> Void) {
+        self.onFinish = onFinish
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor in
+            onFinish()
+        }
     }
 }

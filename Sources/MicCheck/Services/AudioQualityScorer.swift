@@ -41,31 +41,36 @@ struct AudioQualityScorer {
                     id: "snr",
                     name: "Voice vs. room noise",
                     weight: signalToNoiseWeight,
-                    explanation: "Rewards a voice that stands clearly above the captured room tone."
+                    explanation: "Speech level minus room-tone level, in dB. Linear 0–100 between "
+                        + "\(Int(minimumUsefulSNR)) dB (barely usable) and \(Int(excellentSNR)) dB (clean)."
                 ),
                 Component(
                     id: "level",
                     name: "Voice level",
                     weight: voiceLevelWeight,
-                    explanation: "Rewards a strong, usable level without getting too hot."
+                    explanation: "Speech RMS in dBFS. Climbs from −50 dBFS, peaks at "
+                        + "\(Int(idealVoiceLevel)) dBFS, then falls off as levels run hot toward clipping."
                 ),
                 Component(
                     id: "clipping",
                     name: "Clipping",
                     weight: clippingWeight,
-                    explanation: "Penalizes samples that hit the digital ceiling and distort."
+                    explanation: "Percent of samples in a run of 2+ consecutive samples at ≥99% of full scale. "
+                        + "Costs 20 points per 1% clipped."
                 ),
                 Component(
                     id: "dropouts",
                     name: "Dropouts",
                     weight: dropoutWeight,
-                    explanation: "Penalizes suspiciously silent windows during the spoken phrase."
+                    explanation: "Percent of speech time in a silent run of 100 ms or more — true digital "
+                        + "silence, not a natural pause. Costs 12 points per 1%."
                 ),
                 Component(
                     id: "detail",
                     name: "Detail",
                     weight: detailWeight,
-                    explanation: "Lightly rewards preserved short-term vocal detail."
+                    explanation: "High-frequency energy relative to total signal energy, normalized for "
+                        + "sample rate so higher-Fs interfaces aren't penalized for their format."
                 )
             ]
         }

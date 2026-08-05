@@ -9,7 +9,7 @@ struct SampleLibraryView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Your microphone library")
                         .font(.title3.weight(.semibold))
-                    Text("Score automatically, then arrange the order you trust.")
+                    Text("Ranked by score by default — switch to My Ranking to drag your own order.")
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -51,7 +51,7 @@ struct SampleLibraryView: View {
                 .frame(maxWidth: .infinity, minHeight: 190)
             } else if model.libraryScope == .environment && model.selectedEnvironment == nil {
                 groupedLibrary
-            } else if model.displayedSamples.isEmpty {
+            } else if model.displayedGroups.isEmpty {
                 ContentUnavailableView(
                     "No samples here",
                     systemImage: "line.3.horizontal.decrease.circle",
@@ -89,12 +89,12 @@ struct SampleLibraryView: View {
     private var groupedLibrary: some View {
         VStack(spacing: 18) {
             ForEach(model.availableEnvironments, id: \.self) { environment in
-                let samples = locallySortedSamples(in: environment)
+                let groups = sortedGroups(in: environment)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text(environment)
                             .font(.headline)
-                        Text("\(samples.count)")
+                        Text("\(groups.count)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -105,8 +105,8 @@ struct SampleLibraryView: View {
                         .buttonStyle(.borderless)
                         .font(.caption)
                     }
-                    ForEach(Array(samples.enumerated()), id: \.element.id) { index, sample in
-                        sampleRow(sample, position: index + 1, isDraggable: false)
+                    ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+                        sampleRow(group, position: index + 1, isDraggable: false)
                     }
                 }
             }
@@ -126,9 +126,9 @@ struct SampleLibraryView: View {
                 .padding(.horizontal, 3)
             }
 
-            ForEach(Array(model.displayedSamples.enumerated()), id: \.element.id) { index, sample in
+            ForEach(Array(model.displayedGroups.enumerated()), id: \.element.id) { index, group in
                 sampleRow(
-                    sample,
+                    group,
                     position: index + 1,
                     isDraggable: model.rankingMode == .personal
                 )
@@ -160,40 +160,44 @@ struct SampleLibraryView: View {
         .controlSize(.small)
     }
 
-    private func locallySortedSamples(in environment: String) -> [MicrophoneSample] {
-        model.samples
-            .filter { $0.environment == environment }
+    /// Mirrors the grouped-overview's own manual-rank-else-score ordering, independent of
+    /// the ranked-library's global ranking-mode toggle.
+    private func sortedGroups(in environment: String) -> [SampleGroup] {
+        SampleGroup.grouping(model.samples.filter { $0.environment == environment })
             .sorted {
-                switch ($0.manualRank, $1.manualRank) {
+                switch ($0.current.manualRank, $1.current.manualRank) {
                 case let (left?, right?) where left != right: return left < right
                 case (_?, nil): return true
                 case (nil, _?): return false
                 default:
-                    if $0.measurements.score == $1.measurements.score {
-                        return $0.createdAt > $1.createdAt
+                    if $0.current.measurements.score == $1.current.measurements.score {
+                        return $0.current.createdAt > $1.current.createdAt
                     }
-                    return $0.measurements.score > $1.measurements.score
+                    return $0.current.measurements.score > $1.current.measurements.score
                 }
             }
     }
 
     private func sampleRow(
-        _ sample: MicrophoneSample,
+        _ group: SampleGroup,
         position: Int,
         isDraggable: Bool
     ) -> some View {
         SampleRow(
-            sample: sample,
+            current: group.current,
+            history: group.history,
             position: position,
             isDraggable: isDraggable,
-            isConnected: isConnected(sample),
-            isDefault: isDefault(sample),
-            play: { model.play(sample) },
-            use: { model.use(sample) },
+            isConnected: isConnected(group.current),
+            isDefault: isDefault(group.current),
+            isPlaying: { model.playingSampleID == $0.id },
+            play: { model.play($0) },
+            use: { model.use(group.current) },
+            delete: { model.delete($0) },
             reorderBefore: { draggedID in
-                model.reorderSample(draggedID: draggedID, before: sample.id)
+                model.reorderSample(draggedID: draggedID, before: group.current.id)
             },
-            updateEnvironment: { model.updateEnvironment(for: sample, to: $0) }
+            updateEnvironment: { model.updateEnvironment(for: group.current, to: $0) }
         )
     }
 
@@ -207,44 +211,55 @@ struct SampleLibraryView: View {
 }
 
 private struct SampleRow: View {
-    let sample: MicrophoneSample
+    let current: MicrophoneSample
+    let history: [MicrophoneSample]
     let position: Int
     let isDraggable: Bool
     let isConnected: Bool
     let isDefault: Bool
-    let play: () -> Void
+    let isPlaying: (MicrophoneSample) -> Bool
+    let play: (MicrophoneSample) -> Void
     let use: () -> Void
+    let delete: (MicrophoneSample) -> Void
     let reorderBefore: (UUID) -> Void
     let updateEnvironment: (String) -> Void
 
     @State private var isEditingEnvironment = false
     @State private var environmentDraft: String
+    @State private var isHovering = false
+    @State private var isConfirmingDelete = false
 
     init(
-        sample: MicrophoneSample,
+        current: MicrophoneSample,
+        history: [MicrophoneSample],
         position: Int,
         isDraggable: Bool,
         isConnected: Bool,
         isDefault: Bool,
-        play: @escaping () -> Void,
+        isPlaying: @escaping (MicrophoneSample) -> Bool,
+        play: @escaping (MicrophoneSample) -> Void,
         use: @escaping () -> Void,
+        delete: @escaping (MicrophoneSample) -> Void,
         reorderBefore: @escaping (UUID) -> Void,
         updateEnvironment: @escaping (String) -> Void
     ) {
-        self.sample = sample
+        self.current = current
+        self.history = history
         self.position = position
         self.isDraggable = isDraggable
         self.isConnected = isConnected
         self.isDefault = isDefault
+        self.isPlaying = isPlaying
         self.play = play
         self.use = use
+        self.delete = delete
         self.reorderBefore = reorderBefore
         self.updateEnvironment = updateEnvironment
-        _environmentDraft = State(initialValue: sample.environment)
+        _environmentDraft = State(initialValue: current.environment)
     }
 
     private var scoreColor: Color {
-        switch sample.measurements.score {
+        switch current.measurements.score {
         case 80...: return .green
         case 60...: return .yellow
         default: return .red
@@ -255,12 +270,12 @@ private struct SampleRow: View {
         Group {
             if isDraggable {
                 rowContent
-                    .draggable(sample.id.uuidString)
+                    .draggable(current.id.uuidString)
                     .dropDestination(for: String.self) { items, _ in
                         guard
                             let value = items.first,
                             let draggedID = UUID(uuidString: value),
-                            draggedID != sample.id
+                            draggedID != current.id
                         else { return false }
                         reorderBefore(draggedID)
                         return true
@@ -278,6 +293,18 @@ private struct SampleRow: View {
         } message: {
             Text("This moves the sample into the renamed environment.")
         }
+        .confirmationDialog(
+            "Delete this recording?",
+            isPresented: $isConfirmingDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                delete(current)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently removes the recording file. This can't be undone.")
+        }
     }
 
     private var rowContent: some View {
@@ -291,32 +318,32 @@ private struct SampleRow: View {
 
             ZStack {
                 Circle()
-                    .fill(scoreColor.opacity(0.16))
-                Text("\(sample.measurements.score)")
+                    .stroke(scoreColor.opacity(0.18), lineWidth: 4)
+                Circle()
+                    .trim(from: 0, to: CGFloat(current.measurements.score) / 100)
+                    .stroke(scoreColor, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text("\(current.measurements.score)")
                     .font(.headline.monospacedDigit())
                     .foregroundStyle(scoreColor)
             }
             .frame(width: 48, height: 48)
-            .accessibilityLabel("Quality score \(sample.measurements.score)")
+            .accessibilityLabel("Quality score \(current.measurements.score)")
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 7) {
-                    Text("\(position). \(sample.microphoneName)")
+                    Text("\(position). \(current.microphoneName)")
                         .font(.headline)
                     if isDefault {
-                        Text("In use")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.green)
+                        StatusPill(text: "In use", color: .green)
                     } else if !isConnected {
-                        Text("Disconnected")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        StatusPill(text: "Disconnected", color: .secondary)
                     }
                 }
                 HStack(spacing: 5) {
-                    Text(sample.environment)
+                    Text(current.environment)
                     Button {
-                        environmentDraft = sample.environment
+                        environmentDraft = current.environment
                         isEditingEnvironment = true
                     } label: {
                         Image(systemName: "pencil")
@@ -324,19 +351,23 @@ private struct SampleRow: View {
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Edit environment")
                     Text("·")
-                    Text(sample.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())
+                    Text(current.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())
+                    if !history.isEmpty {
+                        Text("·")
+                        versionMenu
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                Text("\(sample.measurements.summary) · SNR \(sample.measurements.signalToNoiseDB, format: .number.precision(.fractionLength(0))) dB")
+                Text("\(current.measurements.summary) · SNR \(current.measurements.signalToNoiseDB, format: .number.precision(.fractionLength(0))) dB")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
 
             Spacer(minLength: 8)
 
-            Button(action: play) {
-                Label("Play", systemImage: "play.fill")
+            Button(action: { play(current) }) {
+                Label(isPlaying(current) ? "Stop" : "Play", systemImage: isPlaying(current) ? "stop.fill" : "play.fill")
             }
 
             Button(isDefault ? "In Use" : "Use") {
@@ -344,8 +375,43 @@ private struct SampleRow: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(isDefault || !isConnected)
+
+            Button(role: .destructive) {
+                isConfirmingDelete = true
+            } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Delete recording")
         }
         .padding(14)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+        .cardStyle(cornerRadius: Theme.rowCornerRadius, fillOpacity: isHovering ? 0.55 : 0.4)
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+    }
+
+    private var versionMenu: some View {
+        Menu {
+            ForEach(history) { version in
+                Menu {
+                    Button {
+                        play(version)
+                    } label: {
+                        Label(isPlaying(version) ? "Stop" : "Play", systemImage: isPlaying(version) ? "stop.fill" : "play.fill")
+                    }
+                    Button(role: .destructive) {
+                        delete(version)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                } label: {
+                    Text("\(version.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute()) · Score \(version.measurements.score)")
+                }
+            }
+        } label: {
+            Label("\(history.count) older \(history.count == 1 ? "version" : "versions")", systemImage: "clock.arrow.circlepath")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
     }
 }

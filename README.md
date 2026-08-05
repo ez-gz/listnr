@@ -38,3 +38,7 @@ This builds a signed local release, installs it at `~/Applications/MicCheck.app`
 ```
 
 Run tests with `swift test`. Recordings and SQLite metadata are stored under `~/Library/Application Support/MicCheck`; there is no account, cloud upload, or background recording.
+
+## Roadmap
+
+- Per-recording detail page: a sample's `AudioScoreBreakdown` (SNR, voice level, clipping, dropouts, detail sub-scores) is already computed and stored but only the aggregate score and summary are shown in the library. Add a view to inspect the full breakdown per recording. Not urgent.

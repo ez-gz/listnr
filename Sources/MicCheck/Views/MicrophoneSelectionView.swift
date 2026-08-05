@@ -79,7 +79,7 @@ struct QuickRecordView: View {
             }
         }
         .padding(18)
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+        .cardStyle()
     }
 
     private var microphoneSelection: Binding<String?> {

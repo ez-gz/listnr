@@ -23,15 +23,20 @@ struct MicrophoneTestView: View {
                 RecordingProgressView(startedAt: startedAt)
             }
 
-            Text("“\(model.recordingPhrase)”")
-                .font(.title3)
-                .multilineTextAlignment(.center)
-                .padding(18)
-                .frame(maxWidth: 560)
-                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
+            ScrollView {
+                Text("“\(model.recordingPhrase)”")
+                    .font(.title3)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+                    .padding(18)
+            }
+            .frame(maxWidth: 560, minHeight: 90, maxHeight: 220)
+            .fixedSize(horizontal: false, vertical: false)
+            .cardStyle(cornerRadius: Theme.rowCornerRadius, fillOpacity: 0.55)
 
-            if let startedAt = model.recordingStartedAt {
-                EndRecordingButton(model: model, startedAt: startedAt)
+            if model.isRecording {
+                RecordingControls(model: model)
             }
 
             Text("The recording and measurements stay on this Mac.")
@@ -44,37 +49,39 @@ struct MicrophoneTestView: View {
     }
 }
 
-private struct EndRecordingButton: View {
+private struct RecordingControls: View {
     let model: AppModel
-    let startedAt: Date
+
+    private var isBusy: Bool {
+        model.isFinishingRecording || model.isCancellingRecording
+    }
 
     var body: some View {
-        TimelineView(.periodic(from: startedAt, by: 0.1)) { context in
-            let elapsed = context.date.timeIntervalSince(startedAt)
-            let hasEnoughAudio = elapsed >= AppModel.minimumRecordingDuration
-
-            VStack(spacing: 7) {
-                Button {
-                    model.endRecording()
-                } label: {
-                    Label(
-                        model.isFinishingRecording ? "Finishing…" : "End Recording",
-                        systemImage: "stop.fill"
-                    )
-                    .frame(minWidth: 120)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .tint(.red)
-                .disabled(!hasEnoughAudio || model.isFinishingRecording)
-                .keyboardShortcut(.escape, modifiers: [])
-
-                if !hasEnoughAudio {
-                    Text("Available after the two-second room-tone check")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                }
+        HStack(spacing: 10) {
+            Button {
+                model.cancelRecording()
+            } label: {
+                Text(model.isCancellingRecording ? "Canceling…" : "Cancel")
+                    .frame(minWidth: 80)
             }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(isBusy)
+            .keyboardShortcut(.escape, modifiers: [])
+
+            Button {
+                model.endRecording()
+            } label: {
+                Label(
+                    model.isFinishingRecording ? "Finishing…" : "End Recording",
+                    systemImage: "stop.fill"
+                )
+                .frame(minWidth: 120)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .tint(.red)
+            .disabled(isBusy)
         }
     }
 }

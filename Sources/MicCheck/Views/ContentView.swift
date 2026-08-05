@@ -32,17 +32,24 @@ struct ContentView: View {
                             .tabItem { Label("Settings", systemImage: "gearshape") }
                             .tag(AppTab.settings)
                     }
+                    .transition(.opacity)
                 case .recording:
                     MicrophoneTestView(model: model)
+                        .transition(.opacity)
                 }
             }
+            .animation(.easeInOut(duration: 0.22), value: model.screen)
 
             if let error = model.errorMessage {
                 messageBar(error, color: .red, icon: "exclamationmark.triangle.fill")
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if let status = model.statusMessage {
                 messageBar(status, color: .green, icon: "checkmark.circle.fill")
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: model.errorMessage)
+        .animation(.easeInOut(duration: 0.2), value: model.statusMessage)
         .background(.background)
     }
 
@@ -54,16 +61,17 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("MicCheck")
                     .font(.title2.weight(.semibold))
-                Text("Know which microphone wins in this room.")
+                Text("Score and compare microphones, per room.")
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Text("Local only")
+            Text("No network access")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .background(.quaternary, in: Capsule())
+                .help("Recordings and scores live in ~/Library/Application Support/MicCheck. MicCheck makes no network requests.")
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 16)
@@ -87,5 +95,10 @@ struct ContentView: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 11)
         .background(color.opacity(0.08))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(color.opacity(0.3))
+                .frame(height: 1)
+        }
     }
 }

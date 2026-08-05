@@ -167,6 +167,12 @@ final class LocalStore {
         return samples
     }
 
+    func delete(sampleID: UUID) throws {
+        try execute("DELETE FROM recordings WHERE id = ?;") { statement in
+            self.bind(sampleID.uuidString, to: statement, at: 1)
+        }
+    }
+
     func updateEnvironment(sampleID: UUID, environment: String) throws {
         try execute("UPDATE recordings SET environment = ?, manual_rank = NULL WHERE id = ?;") { statement in
             self.bind(environment, to: statement, at: 1)

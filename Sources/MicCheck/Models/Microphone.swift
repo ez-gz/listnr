@@ -73,3 +73,22 @@ struct MicrophoneSample: Identifiable, Sendable, Equatable {
     var manualRank: Int?
     var globalRank: Int? = nil
 }
+
+/// Every recording of the same microphone in the same environment, collapsed into one
+/// entry: `current` is the most recent take, `history` holds older ones (newest first)
+/// so re-recording a pairing doesn't clutter the library with duplicate rows.
+struct SampleGroup: Identifiable, Equatable, Sendable {
+    let current: MicrophoneSample
+    let history: [MicrophoneSample]
+
+    var id: String { "\(current.microphoneID)|\(current.environment)" }
+
+    static func grouping(_ samples: [MicrophoneSample]) -> [SampleGroup] {
+        let buckets = Dictionary(grouping: samples) { "\($0.microphoneID)|\($0.environment)" }
+        return buckets.values.compactMap { versions -> SampleGroup? in
+            let sorted = versions.sorted { $0.createdAt > $1.createdAt }
+            guard let current = sorted.first else { return nil }
+            return SampleGroup(current: current, history: Array(sorted.dropFirst()))
+        }
+    }
+}
