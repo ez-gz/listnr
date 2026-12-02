@@ -31,7 +31,13 @@ final class AppModel {
     private static let rankingModeKey = "rankingMode"
     private static let selectedEnvironmentKey = "selectedEnvironment"
 
+    private static let autoSwitchKey = "autoSwitch"
+    private static let priorityKey = "micPriority"
+    private static let preferredSourceKey = "micPreferredSource"
+
     private let deviceService = AudioDeviceService()
+    private var cancelDeviceObserver: (() -> Void)?
+    private var lastConnectedIDs: Set<String>?
     private let recorder = AudioRecorder()
     private let analyzer = RecordingAnalyzer()
     private let localStore: LocalStore?
@@ -68,6 +74,20 @@ final class AppModel {
     var defaultInputID: AudioDeviceID?
     var statusMessage: String?
     var errorMessage: String?
+    /// When on, plugging in / removing a mic activates the highest-priority connected one.
+    var autoSwitch: Bool = UserDefaults.standard.object(forKey: "autoSwitch") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autoSwitch, forKey: Self.autoSwitchKey)
+            if autoSwitch { applyAutoSwitch() }
+        }
+    }
+    /// Microphone UIDs, best first. Devices not listed sort after, by name.
+    private(set) var priority: [String] = UserDefaults.standard.stringArray(forKey: "micPriority") ?? []
+    /// Preferred direction/profile (data source ID) per microphone UID.
+    private(set) var preferredSource: [String: UInt32] = {
+        let raw = UserDefaults.standard.dictionary(forKey: "micPreferredSource") as? [String: Int] ?? [:]
+        return raw.mapValues { UInt32($0) }
+    }()
 
     init() {
         var openedStore: LocalStore?
@@ -100,7 +120,11 @@ final class AppModel {
            !savedPhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             recordingPhrase = savedPhrase
         }
+        if priority.isEmpty { seedPriorityFromSamples() }
         refreshMicrophones()
+        cancelDeviceObserver = deviceService.observeChanges { [weak self] in
+            Task { @MainActor in self?.refreshMicrophones() }
+        }
         if let storageError {
             errorMessage = storageError.localizedDescription
         }
@@ -172,9 +196,92 @@ final class AppModel {
                     ?? discovered.first?.id
             }
             errorMessage = nil
+            let ids = Set(discovered.map(\.id))
+            let changed = lastConnectedIDs != ids
+            lastConnectedIDs = ids
+            if changed { applyAutoSwitch() }
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    // MARK: Menu bar control
+
+    var orderedMicrophones: [Microphone] {
+        microphones.sorted { a, b in
+            let ia = priority.firstIndex(of: a.id) ?? Int.max
+            let ib = priority.firstIndex(of: b.id) ?? Int.max
+            if ia != ib { return ia < ib }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+    }
+
+    var activeMicrophone: Microphone? {
+        microphones.first { $0.deviceID == defaultInputID }
+    }
+
+    /// Makes `microphone` the system input and applies its preferred direction, if any.
+    func activate(_ microphone: Microphone, source: UInt32? = nil) {
+        do {
+            if microphone.deviceID != defaultInputID {
+                try deviceService.setDefaultInput(microphone)
+                defaultInputID = microphone.deviceID
+            }
+            if let wanted = source ?? preferredSource[microphone.id],
+               microphone.sources.contains(where: { $0.id == wanted }),
+               deviceService.currentDataSource(of: microphone.deviceID) != wanted {
+                try deviceService.setDataSource(wanted, of: microphone)
+            }
+            errorMessage = nil
+            reloadMicrophonesQuietly()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Picks a direction/profile for a mic and remembers it for next time.
+    func setSource(_ source: MicrophoneSource, for microphone: Microphone) {
+        preferredSource[microphone.id] = source.id
+        UserDefaults.standard.set(preferredSource.mapValues { Int($0) }, forKey: Self.preferredSourceKey)
+        do {
+            try deviceService.setDataSource(source.id, of: microphone)
+            reloadMicrophonesQuietly()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func movePriority(_ microphone: Microphone, by delta: Int) {
+        var order = orderedMicrophones.map(\.id)
+        // Keep disconnected mics' relative slots by merging into the saved list.
+        guard let index = order.firstIndex(of: microphone.id) else { return }
+        let target = index + delta
+        guard order.indices.contains(target) else { return }
+        order.swapAt(index, target)
+        let rest = priority.filter { !order.contains($0) }
+        priority = order + rest
+        UserDefaults.standard.set(priority, forKey: Self.priorityKey)
+        if autoSwitch { applyAutoSwitch() }
+    }
+
+    func applyAutoSwitch() {
+        guard autoSwitch, let best = orderedMicrophones.first else { return }
+        if best.deviceID != defaultInputID || preferredSource[best.id] != nil {
+            activate(best)
+        }
+    }
+
+    private func reloadMicrophonesQuietly() {
+        if let discovered = try? deviceService.availableInputs() { microphones = discovered }
+        defaultInputID = try? deviceService.defaultInputID()
+    }
+
+    private func seedPriorityFromSamples() {
+        var best: [String: Int] = [:]
+        for sample in samples {
+            best[sample.microphoneID] = max(best[sample.microphoneID] ?? 0, sample.measurements.score)
+        }
+        priority = best.sorted { $0.value > $1.value }.map(\.key)
     }
 
     func selectEnvironment(_ environment: String?) {

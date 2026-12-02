@@ -1,10 +1,19 @@
 import CoreAudio
 import Foundation
 
+struct MicrophoneSource: Identifiable, Hashable, Sendable {
+    let id: UInt32
+    let name: String
+}
+
 struct Microphone: Identifiable, Hashable, Sendable {
     let id: String
     let deviceID: AudioDeviceID
     let name: String
+    /// Selectable "directions" / profiles the device exposes (e.g. built-in mic data sources).
+    var sources: [MicrophoneSource] = []
+    var currentSourceID: UInt32? = nil
+    var symbol: String = "mic.fill"
 }
 
 struct AudioMeasurements: Codable, Equatable, Sendable {
