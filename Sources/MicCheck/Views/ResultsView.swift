@@ -9,7 +9,7 @@ struct SampleLibraryView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Your microphone library")
                         .font(.title3.weight(.semibold))
-                    Text("Ranked by score by default — switch to My Ranking to drag your own order.")
+                    Text("Listen to your recordings and drag rows into your preferred order.")
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -26,7 +26,7 @@ struct SampleLibraryView: View {
                 environmentFilters
             }
 
-            if canChooseRanking {
+            if model.betaScoring && canChooseRanking {
                 HStack {
                     Text(rankingContextLabel)
                         .font(.caption.weight(.medium))
@@ -170,7 +170,7 @@ struct SampleLibraryView: View {
                 case (_?, nil): return true
                 case (nil, _?): return false
                 default:
-                    if $0.current.measurements.score == $1.current.measurements.score {
+                    if !model.betaScoring || $0.current.measurements.score == $1.current.measurements.score {
                         return $0.current.createdAt > $1.current.createdAt
                     }
                     return $0.current.measurements.score > $1.current.measurements.score
@@ -188,6 +188,7 @@ struct SampleLibraryView: View {
             history: group.history,
             position: position,
             isDraggable: isDraggable,
+            showScore: model.betaScoring,
             isConnected: isConnected(group.current),
             isDefault: isDefault(group.current),
             isPlaying: { model.playingSampleID == $0.id },
@@ -215,6 +216,7 @@ private struct SampleRow: View {
     let history: [MicrophoneSample]
     let position: Int
     let isDraggable: Bool
+    let showScore: Bool
     let isConnected: Bool
     let isDefault: Bool
     let isPlaying: (MicrophoneSample) -> Bool
@@ -234,6 +236,7 @@ private struct SampleRow: View {
         history: [MicrophoneSample],
         position: Int,
         isDraggable: Bool,
+        showScore: Bool,
         isConnected: Bool,
         isDefault: Bool,
         isPlaying: @escaping (MicrophoneSample) -> Bool,
@@ -247,6 +250,7 @@ private struct SampleRow: View {
         self.history = history
         self.position = position
         self.isDraggable = isDraggable
+        self.showScore = showScore
         self.isConnected = isConnected
         self.isDefault = isDefault
         self.isPlaying = isPlaying
@@ -316,19 +320,21 @@ private struct SampleRow: View {
                     .accessibilityLabel("Drag to reorder")
             }
 
-            ZStack {
-                Circle()
-                    .stroke(scoreColor.opacity(0.18), lineWidth: 4)
-                Circle()
-                    .trim(from: 0, to: CGFloat(current.measurements.score) / 100)
-                    .stroke(scoreColor, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Text("\(current.measurements.score)")
-                    .font(.headline.monospacedDigit())
-                    .foregroundStyle(scoreColor)
+            if showScore && current.measurements.isScored != false {
+                ZStack {
+                    Circle()
+                        .stroke(scoreColor.opacity(0.18), lineWidth: 4)
+                    Circle()
+                        .trim(from: 0, to: CGFloat(current.measurements.score) / 100)
+                        .stroke(scoreColor, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Text("\(current.measurements.score)")
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(scoreColor)
+                }
+                .frame(width: 48, height: 48)
+                .accessibilityLabel("Quality score \(current.measurements.score)")
             }
-            .frame(width: 48, height: 48)
-            .accessibilityLabel("Quality score \(current.measurements.score)")
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 7) {
@@ -359,9 +365,11 @@ private struct SampleRow: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                Text("\(current.measurements.summary) · SNR \(current.measurements.signalToNoiseDB, format: .number.precision(.fractionLength(0))) dB")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                if showScore && current.measurements.isScored != false {
+                    Text("\(current.measurements.summary) · SNR \(current.measurements.signalToNoiseDB, format: .number.precision(.fractionLength(0))) dB")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
             }
 
             Spacer(minLength: 8)
@@ -405,7 +413,10 @@ private struct SampleRow: View {
                         Label("Delete", systemImage: "trash")
                     }
                 } label: {
-                    Text("\(version.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute()) · Score \(version.measurements.score)")
+                    Text(version.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())
+                    if showScore && version.measurements.isScored != false {
+                        Text("Score \(version.measurements.score)")
+                    }
                 }
             }
         } label: {

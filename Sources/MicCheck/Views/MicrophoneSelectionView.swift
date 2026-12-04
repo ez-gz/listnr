@@ -9,7 +9,7 @@ struct QuickRecordView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Record a sample")
                         .font(.title3.weight(.semibold))
-                    Text("Nine seconds: two quiet, then one fixed phrase.")
+                    Text(model.betaScoring ? "Nine seconds, with two quiet seconds before speaking." : "Record up to nine seconds, then listen and set your priorities.")
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -52,6 +52,11 @@ struct QuickRecordView: View {
                         .frame(minWidth: 250)
                         .onSubmit(record)
                 }
+
+                Button("Add Location") {
+                    model.addLocation(model.environmentText)
+                }
+                .disabled(model.environmentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Button(action: record) {
                     Label("Record", systemImage: "record.circle")

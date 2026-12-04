@@ -4,6 +4,7 @@ import Foundation
 
 enum RecordingError: LocalizedError {
     case permissionDenied
+    case emptyRecording
     case unavailableInput
     case deviceSelectionFailed(OSStatus)
 
@@ -11,6 +12,8 @@ enum RecordingError: LocalizedError {
         switch self {
         case .permissionDenied:
             return "Microphone access is required. Enable MicCheck in System Settings → Privacy & Security → Microphone."
+        case .emptyRecording:
+            return "The microphone produced no audio. Try recording again."
         case .unavailableInput:
             return "The selected microphone is no longer available."
         case .deviceSelectionFailed(let status):
@@ -43,14 +46,16 @@ final class AudioRecorder {
             throw RecordingError.unavailableInput
         }
 
-        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        let writer = try RecordingWriter(url: url, format: format)
         input.installTap(onBus: 0, bufferSize: 1_024, format: format) { buffer, _ in
-            try? file.write(from: buffer)
+            writer.write(buffer)
         }
 
+        var tapInstalled = true
         defer {
             engine.stop()
-            input.removeTap(onBus: 0)
+            if tapInstalled { input.removeTap(onBus: 0) }
+            try? writer.finish()
         }
 
         engine.prepare()
@@ -58,8 +63,15 @@ final class AudioRecorder {
         do {
             try await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
         } catch is CancellationError {
-            // Cancellation is the user's explicit "End Recording" action. The
-            // tap is removed by defer and the completed portion remains valid.
+            // End Recording preserves the captured portion.
+        }
+        engine.stop()
+        input.removeTap(onBus: 0)
+        tapInstalled = false
+        try writer.finish()
+        // Reopen only after releasing the write handle so the CAF header is finalized.
+        guard try AVAudioFile(forReading: url).length > 0 else {
+            throw RecordingError.emptyRecording
         }
     }
 
@@ -72,5 +84,35 @@ final class AudioRecorder {
         default:
             return false
         }
+    }
+}
+
+/// Serializes tap writes with finalization and releases the file before it is read.
+final class RecordingWriter {
+    private let lock = NSLock()
+    private var file: AVAudioFile?
+    private var writeError: Error?
+
+    init(url: URL, format: AVAudioFormat) throws {
+        file = try AVAudioFile(forWriting: url, settings: format.settings,
+            commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+    }
+
+    func write(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard writeError == nil else { return }
+        do {
+            try file?.write(from: buffer)
+        } catch {
+            writeError = error
+        }
+    }
+
+    func finish() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        file = nil
+        if let writeError { throw writeError }
     }
 }

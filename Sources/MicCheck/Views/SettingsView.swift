@@ -16,7 +16,11 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 24) {
                 phraseSection
                 Divider()
-                scoringSection
+                Toggle("Beta — automatic quality scoring", isOn: Binding(
+                    get: { model.betaScoring }, set: { model.betaScoring = $0 }
+                ))
+                .toggleStyle(.checkbox)
+                if model.betaScoring { scoringSection }
             }
             .frame(maxWidth: 720, alignment: .leading)
             .padding(28)

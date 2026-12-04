@@ -20,7 +20,7 @@ struct MicrophoneTestView: View {
             }
 
             if let startedAt = model.recordingStartedAt {
-                RecordingProgressView(startedAt: startedAt)
+                RecordingProgressView(startedAt: startedAt, scoring: model.betaScoring)
             }
 
             ScrollView {
@@ -39,7 +39,7 @@ struct MicrophoneTestView: View {
                 RecordingControls(model: model)
             }
 
-            Text("The recording and measurements stay on this Mac.")
+            Text("Recordings stay on this Mac.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
 
@@ -88,15 +88,16 @@ private struct RecordingControls: View {
 
 private struct RecordingProgressView: View {
     let startedAt: Date
+    let scoring: Bool
 
     var body: some View {
         TimelineView(.periodic(from: startedAt, by: 0.1)) { context in
             let elapsed = min(AppModel.recordingDuration, context.date.timeIntervalSince(startedAt))
             let progress = elapsed / AppModel.recordingDuration
             VStack(spacing: 10) {
-                Text(elapsed < RecordingAnalyzer.quietDuration ? "Stay quiet…" : "Speak now")
+                Text(scoring && elapsed < RecordingAnalyzer.quietDuration ? "Stay quiet…" : "Speak now")
                     .font(.headline)
-                    .foregroundStyle(elapsed < RecordingAnalyzer.quietDuration ? .secondary : .primary)
+                    .foregroundStyle(scoring && elapsed < RecordingAnalyzer.quietDuration ? .secondary : .primary)
                 ProgressView(value: progress)
                     .frame(width: 300)
                 Text("\(Int(ceil(AppModel.recordingDuration - elapsed))) seconds")

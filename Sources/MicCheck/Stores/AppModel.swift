@@ -35,11 +35,11 @@ final class AppModel {
     private static let priorityKey = "micPriority"
     private static let preferredSourceKey = "micPreferredSource"
 
+    private let defaults: UserDefaults
     private let deviceService = AudioDeviceService()
     private var cancelDeviceObserver: (() -> Void)?
     private var lastConnectedIDs: Set<String>?
     private let recorder = AudioRecorder()
-    private let analyzer = RecordingAnalyzer()
     private let localStore: LocalStore?
     private var player: AVAudioPlayer?
     private var playerDelegate: PlaybackDelegate?
@@ -54,18 +54,27 @@ final class AppModel {
     var selectedEnvironment: String? {
         didSet {
             if let selectedEnvironment {
-                UserDefaults.standard.set(selectedEnvironment, forKey: Self.selectedEnvironmentKey)
+                defaults.set(selectedEnvironment, forKey: Self.selectedEnvironmentKey)
             } else {
-                UserDefaults.standard.removeObject(forKey: Self.selectedEnvironmentKey)
+                defaults.removeObject(forKey: Self.selectedEnvironmentKey)
             }
         }
     }
     var libraryScope: LibraryScope = .global {
-        didSet { UserDefaults.standard.set(libraryScope.rawValue, forKey: Self.libraryScopeKey) }
+        didSet { defaults.set(libraryScope.rawValue, forKey: Self.libraryScopeKey) }
     }
-    var rankingMode: RankingMode = .quality {
-        didSet { UserDefaults.standard.set(rankingMode.rawValue, forKey: Self.rankingModeKey) }
+    var rankingMode: RankingMode = .personal {
+        didSet { defaults.set(rankingMode.rawValue, forKey: Self.rankingModeKey) }
     }
+    var betaScoring = false {
+        didSet {
+            defaults.set(betaScoring, forKey: "betaScoring")
+            if !betaScoring { rankingMode = .personal }
+        }
+    }
+    private(set) var locations: [String] = []
+    private(set) var currentLocation: String?
+    private(set) var locationPriorities: [String: [String]] = [:]
     private(set) var recordingPhrase = defaultPhrase
     var isRecording = false
     var isFinishingRecording = false
@@ -75,26 +84,32 @@ final class AppModel {
     var statusMessage: String?
     var errorMessage: String?
     /// When on, plugging in / removing a mic activates the highest-priority connected one.
-    var autoSwitch: Bool = UserDefaults.standard.object(forKey: "autoSwitch") as? Bool ?? true {
+    var autoSwitch = true {
         didSet {
-            UserDefaults.standard.set(autoSwitch, forKey: Self.autoSwitchKey)
+            defaults.set(autoSwitch, forKey: Self.autoSwitchKey)
             if autoSwitch { applyAutoSwitch() }
         }
     }
     /// Microphone UIDs, best first. Devices not listed sort after, by name.
-    private(set) var priority: [String] = UserDefaults.standard.stringArray(forKey: "micPriority") ?? []
+    private(set) var priority: [String] = []
     /// Preferred direction/profile (data source ID) per microphone UID.
-    private(set) var preferredSource: [String: UInt32] = {
-        let raw = UserDefaults.standard.dictionary(forKey: "micPreferredSource") as? [String: Int] ?? [:]
-        return raw.mapValues { UInt32($0) }
-    }()
+    private(set) var preferredSource: [String: UInt32] = [:]
 
-    init() {
+    init(defaults: UserDefaults = .standard, store: LocalStore? = nil, connectDevices: Bool = true) {
+        self.defaults = defaults
+        betaScoring = defaults.bool(forKey: "betaScoring")
+        locations = defaults.stringArray(forKey: "locations") ?? []
+        currentLocation = defaults.string(forKey: "currentLocation")
+        locationPriorities = defaults.dictionary(forKey: "locationPriorities") as? [String: [String]] ?? [:]
+        autoSwitch = defaults.object(forKey: Self.autoSwitchKey) as? Bool ?? true
+        priority = defaults.stringArray(forKey: Self.priorityKey) ?? []
+        let rawSources = defaults.dictionary(forKey: Self.preferredSourceKey) as? [String: Int] ?? [:]
+        preferredSource = rawSources.mapValues { UInt32($0) }
         var openedStore: LocalStore?
         var loadedSamples: [MicrophoneSample] = []
         var storageError: Error?
         do {
-            let store = try LocalStore()
+            let store = try store ?? LocalStore()
             openedStore = store
             loadedSamples = try store.loadSamples()
         } catch {
@@ -102,28 +117,31 @@ final class AppModel {
         }
         localStore = openedStore
         samples = loadedSamples
-        environmentText = loadedSamples.first?.environment ?? ""
-        if let savedScope = UserDefaults.standard.string(forKey: Self.libraryScopeKey)
+        environmentText = currentLocation ?? loadedSamples.first?.environment ?? ""
+        if let savedScope = defaults.string(forKey: Self.libraryScopeKey)
             .flatMap(LibraryScope.init(rawValue:)) {
             libraryScope = savedScope
         }
-        if let savedMode = UserDefaults.standard.string(forKey: Self.rankingModeKey)
+        if let savedMode = defaults.string(forKey: Self.rankingModeKey)
             .flatMap(RankingMode.init(rawValue:)) {
             rankingMode = savedMode
         }
         if libraryScope == .environment,
-           let savedEnvironment = UserDefaults.standard.string(forKey: Self.selectedEnvironmentKey),
-           loadedSamples.contains(where: { $0.environment == savedEnvironment }) {
+           let savedEnvironment = defaults.string(forKey: Self.selectedEnvironmentKey),
+           availableEnvironments.contains(savedEnvironment) {
             selectedEnvironment = savedEnvironment
         }
-        if let savedPhrase = UserDefaults.standard.string(forKey: Self.recordingPhraseKey),
+        if let savedPhrase = defaults.string(forKey: Self.recordingPhraseKey),
            !savedPhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             recordingPhrase = savedPhrase
         }
+        if !betaScoring { rankingMode = .personal }
         if priority.isEmpty { seedPriorityFromSamples() }
-        refreshMicrophones()
-        cancelDeviceObserver = deviceService.observeChanges { [weak self] in
-            Task { @MainActor in self?.refreshMicrophones() }
+        if connectDevices {
+            refreshMicrophones()
+            cancelDeviceObserver = deviceService.observeChanges { [weak self] in
+                Task { @MainActor in self?.refreshMicrophones() }
+            }
         }
         if let storageError {
             errorMessage = storageError.localizedDescription
@@ -135,7 +153,7 @@ final class AppModel {
     }
 
     var availableEnvironments: [String] {
-        Array(Set(samples.map(\.environment))).sorted {
+        Array(Set(locations + samples.map(\.environment))).sorted {
             $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
         }
     }
@@ -150,7 +168,7 @@ final class AppModel {
         }
         let groups = SampleGroup.grouping(filtered)
 
-        switch rankingMode {
+        switch betaScoring ? rankingMode : .personal {
         case .quality:
             return groups.sorted {
                 if $0.current.measurements.score == $1.current.measurements.score {
@@ -170,7 +188,7 @@ final class AppModel {
                 case (nil, _?):
                     return false
                 default:
-                    if $0.current.measurements.score == $1.current.measurements.score {
+                    if !betaScoring || $0.current.measurements.score == $1.current.measurements.score {
                         return $0.current.createdAt > $1.current.createdAt
                     }
                     return $0.current.measurements.score > $1.current.measurements.score
@@ -207,10 +225,19 @@ final class AppModel {
 
     // MARK: Menu bar control
 
+    var effectivePriority: [String] {
+        guard let currentLocation else { return priority }
+        if let saved = locationPriorities[currentLocation] { return saved }
+        let ranked = samples.filter { $0.environment == currentLocation && $0.manualRank != nil }
+            .sorted { $0.manualRank! < $1.manualRank! }.map(\.microphoneID)
+        return ranked + priority.filter { !ranked.contains($0) }
+    }
+
     var orderedMicrophones: [Microphone] {
-        microphones.sorted { a, b in
-            let ia = priority.firstIndex(of: a.id) ?? Int.max
-            let ib = priority.firstIndex(of: b.id) ?? Int.max
+        let order = effectivePriority
+        return microphones.sorted { a, b in
+            let ia = order.firstIndex(of: a.id) ?? Int.max
+            let ib = order.firstIndex(of: b.id) ?? Int.max
             if ia != ib { return ia < ib }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
@@ -242,7 +269,7 @@ final class AppModel {
     /// Picks a direction/profile for a mic and remembers it for next time.
     func setSource(_ source: MicrophoneSource, for microphone: Microphone) {
         preferredSource[microphone.id] = source.id
-        UserDefaults.standard.set(preferredSource.mapValues { Int($0) }, forKey: Self.preferredSourceKey)
+        defaults.set(preferredSource.mapValues { Int($0) }, forKey: Self.preferredSourceKey)
         do {
             try deviceService.setDataSource(source.id, of: microphone)
             reloadMicrophonesQuietly()
@@ -258,10 +285,8 @@ final class AppModel {
         let target = index + delta
         guard order.indices.contains(target) else { return }
         order.swapAt(index, target)
-        let rest = priority.filter { !order.contains($0) }
-        priority = order + rest
-        UserDefaults.standard.set(priority, forKey: Self.priorityKey)
-        if autoSwitch { applyAutoSwitch() }
+        let rest = effectivePriority.filter { !order.contains($0) }
+        savePriority(order + rest, location: currentLocation)
     }
 
     func applyAutoSwitch() {
@@ -277,19 +302,44 @@ final class AppModel {
     }
 
     private func seedPriorityFromSamples() {
-        var best: [String: Int] = [:]
-        for sample in samples {
-            best[sample.microphoneID] = max(best[sample.microphoneID] ?? 0, sample.measurements.score)
+        let ranked = samples.filter { $0.globalRank != nil }.sorted { $0.globalRank! < $1.globalRank! }
+        for sample in ranked where !priority.contains(sample.microphoneID) {
+            priority.append(sample.microphoneID)
         }
-        priority = best.sorted { $0.value > $1.value }.map(\.key)
+    }
+
+    private func savePriority(_ order: [String], location: String?) {
+        if let location {
+            locationPriorities[location] = order
+            defaults.set(locationPriorities, forKey: "locationPriorities")
+        } else {
+            priority = order
+            defaults.set(priority, forKey: Self.priorityKey)
+        }
+        applyAutoSwitch()
+    }
+
+    func addLocation(_ name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if !locations.contains(name) {
+            locations.append(name)
+            defaults.set(locations, forKey: "locations")
+        }
+        setLocation(name)
+    }
+
+    func setLocation(_ location: String?) {
+        currentLocation = location
+        defaults.set(location, forKey: "currentLocation")
+        if let location { environmentText = location }
+        applyAutoSwitch()
     }
 
     func selectEnvironment(_ environment: String?) {
         libraryScope = .environment
         selectedEnvironment = environment
-        if environment == nil {
-            rankingMode = .quality
-        }
+        if let environment { setLocation(environment) }
     }
 
     func useEnvironment(_ environment: String) {
@@ -299,20 +349,20 @@ final class AppModel {
     func selectLibraryScope(_ scope: LibraryScope) {
         libraryScope = scope
         selectedEnvironment = nil
-        rankingMode = .quality
+        rankingMode = betaScoring ? .quality : .personal
     }
 
     func updateRecordingPhrase(_ phrase: String) {
         let normalized = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return }
         recordingPhrase = normalized
-        UserDefaults.standard.set(normalized, forKey: Self.recordingPhraseKey)
+        defaults.set(normalized, forKey: Self.recordingPhraseKey)
         statusMessage = "Recording phrase updated."
     }
 
     func resetRecordingPhrase() {
         recordingPhrase = Self.defaultPhrase
-        UserDefaults.standard.removeObject(forKey: Self.recordingPhraseKey)
+        defaults.removeObject(forKey: Self.recordingPhraseKey)
         statusMessage = "Recording phrase reset."
     }
 
@@ -350,11 +400,14 @@ final class AppModel {
         stopPlayback()
         let sampleID = UUID()
         let environment = normalizedEnvironment
+        let shouldScore = betaScoring
+        var recordingURL: URL?
         do {
             guard await recorder.requestPermission() else {
                 throw RecordingError.permissionDenied
             }
             let url = try localStore.recordingURL(sampleID: sampleID, microphone: microphone)
+            recordingURL = url
             try? FileManager.default.removeItem(at: url)
             isRecording = true
             recordingStartedAt = Date()
@@ -382,7 +435,18 @@ final class AppModel {
             }
 
             isFinishingRecording = true
-            let measurements = try analyzer.analyze(url)
+            let measurements: AudioMeasurements
+            if shouldScore {
+                measurements = try await Task.detached(priority: .userInitiated) {
+                    do {
+                        return try RecordingAnalyzer().analyze(url)
+                    } catch AnalysisError.emptyRecording {
+                        return AudioMeasurements.unscored
+                    }
+                }.value
+            } else {
+                measurements = .unscored
+            }
             // Re-recording the same mic in the same room supersedes the previous take rather
             // than starting fresh, so it inherits that take's place in the manual ordering.
             let previousVersion = samples
@@ -401,13 +465,15 @@ final class AppModel {
             )
             try localStore.save(sample)
             samples.insert(sample, at: 0)
+            addLocation(environment)
             if libraryScope == .environment {
                 selectedEnvironment = environment
             }
-            rankingMode = .quality
+            rankingMode = betaScoring ? .quality : .personal
             statusMessage = "Saved a \(microphone.name) sample for \(environment)."
             screen = .library
         } catch {
+            if let recordingURL { try? FileManager.default.removeItem(at: recordingURL) }
             screen = .library
             errorMessage = error.localizedDescription
         }
@@ -525,6 +591,13 @@ final class AppModel {
             } else {
                 try localStore?.saveEnvironmentOrder(sampleIDs: ordered.map(\.id))
             }
+            var microphoneOrder: [String] = []
+            for sample in ordered where !microphoneOrder.contains(sample.microphoneID) {
+                microphoneOrder.append(sample.microphoneID)
+            }
+            let location = libraryScope == .global ? nil : selectedEnvironment
+            let previous = location.flatMap { locationPriorities[$0] } ?? priority
+            savePriority(microphoneOrder + previous.filter { !microphoneOrder.contains($0) }, location: location)
         } catch {
             errorMessage = error.localizedDescription
         }

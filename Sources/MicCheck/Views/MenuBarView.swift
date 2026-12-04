@@ -8,6 +8,18 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            Picker("Location", selection: Binding(
+                get: { model.currentLocation },
+                set: { model.setLocation($0) }
+            )) {
+                Text("Global").tag(String?.none)
+                ForEach(model.availableEnvironments, id: \.self) { location in
+                    Text(location).tag(Optional(location))
+                }
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
             Divider().padding(.horizontal, 12)
 
             if model.microphones.isEmpty {
@@ -118,7 +130,7 @@ private struct MicRow: View {
                     }
                 }
                 Spacer(minLength: 4)
-                if hovering && model.autoSwitch {
+                if hovering {
                     HStack(spacing: 0) {
                         reorderButton("chevron.up", delta: -1)
                         reorderButton("chevron.down", delta: 1)

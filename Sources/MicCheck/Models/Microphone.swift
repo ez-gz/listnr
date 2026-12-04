@@ -17,6 +17,17 @@ struct Microphone: Identifiable, Hashable, Sendable {
 }
 
 struct AudioMeasurements: Codable, Equatable, Sendable {
+    // Missing in older recordings, which were always scored.
+    var isScored: Bool? = nil
+
+    static var unscored: AudioMeasurements {
+        var value = AudioMeasurements(noiseFloorDBFS: 0, speechLevelDBFS: 0, peakDBFS: 0,
+            signalToNoiseDB: 0, clippingPercent: 0, dropoutPercent: 0, detailScore: 0,
+            score: 0, summary: "")
+        value.isScored = false
+        return value
+    }
+
     let noiseFloorDBFS: Double
     let speechLevelDBFS: Double
     let peakDBFS: Double
