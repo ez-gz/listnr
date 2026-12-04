@@ -19,7 +19,7 @@ final class AppModel {
 
     enum LibraryScope: String, CaseIterable, Identifiable {
         case global = "Global"
-        case environment = "By environment"
+        case environment = "By preset"
 
         var id: Self { self }
     }
@@ -50,7 +50,7 @@ final class AppModel {
     var samples: [MicrophoneSample] = []
     var playingSampleID: UUID?
     var selectedMicrophoneID: String?
-    var environmentText = ""
+    var environmentText: String { currentLocation.rawValue }
     var selectedEnvironment: String? {
         didSet {
             if let selectedEnvironment {
@@ -72,8 +72,7 @@ final class AppModel {
             if !betaScoring { rankingMode = .personal }
         }
     }
-    private(set) var locations: [String] = []
-    private(set) var currentLocation: String?
+    private(set) var currentLocation: LocationPreset = .quiet
     private(set) var locationPriorities: [String: [String]] = [:]
     private(set) var recordingPhrase = defaultPhrase
     var isRecording = false
@@ -98,9 +97,7 @@ final class AppModel {
     init(defaults: UserDefaults = .standard, store: LocalStore? = nil, connectDevices: Bool = true) {
         self.defaults = defaults
         betaScoring = defaults.bool(forKey: "betaScoring")
-        locations = defaults.stringArray(forKey: "locations") ?? []
-        currentLocation = defaults.string(forKey: "currentLocation")
-        locationPriorities = defaults.dictionary(forKey: "locationPriorities") as? [String: [String]] ?? [:]
+        currentLocation = LocationPreset.migrated(from: defaults.string(forKey: "currentLocation"))
         autoSwitch = defaults.object(forKey: Self.autoSwitchKey) as? Bool ?? true
         priority = defaults.stringArray(forKey: Self.priorityKey) ?? []
         let rawSources = defaults.dictionary(forKey: Self.preferredSourceKey) as? [String: Int] ?? [:]
@@ -112,14 +109,18 @@ final class AppModel {
             let store = try store ?? LocalStore()
             openedStore = store
             loadedSamples = try store.loadSamples()
+            try store.migrateLocationPresets(loadedSamples)
         } catch {
             storageError = error
         }
         localStore = openedStore
-        samples = loadedSamples
-        environmentText = currentLocation ?? loadedSamples.first?.environment ?? ""
+        samples = loadedSamples.map { sample in
+            var migrated = sample
+            migrated.environment = LocationPreset.migrated(from: sample.environment).rawValue
+            return migrated
+        }
         if let savedScope = defaults.string(forKey: Self.libraryScopeKey)
-            .flatMap(LibraryScope.init(rawValue:)) {
+            .flatMap({ $0 == "By environment" ? .environment : LibraryScope(rawValue: $0) }) {
             libraryScope = savedScope
         }
         if let savedMode = defaults.string(forKey: Self.rankingModeKey)
@@ -127,9 +128,8 @@ final class AppModel {
             rankingMode = savedMode
         }
         if libraryScope == .environment,
-           let savedEnvironment = defaults.string(forKey: Self.selectedEnvironmentKey),
-           availableEnvironments.contains(savedEnvironment) {
-            selectedEnvironment = savedEnvironment
+           let savedEnvironment = defaults.string(forKey: Self.selectedEnvironmentKey) {
+            selectedEnvironment = LocationPreset.migrated(from: savedEnvironment).rawValue
         }
         if let savedPhrase = defaults.string(forKey: Self.recordingPhraseKey),
            !savedPhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -137,6 +137,8 @@ final class AppModel {
         }
         if !betaScoring { rankingMode = .personal }
         if priority.isEmpty { seedPriorityFromSamples() }
+        migratePresetPriorities(legacySamples: loadedSamples)
+        defaults.set(currentLocation.rawValue, forKey: "currentLocation")
         if connectDevices {
             refreshMicrophones()
             cancelDeviceObserver = deviceService.observeChanges { [weak self] in
@@ -153,9 +155,7 @@ final class AppModel {
     }
 
     var availableEnvironments: [String] {
-        Array(Set(locations + samples.map(\.environment))).sorted {
-            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
-        }
+        LocationPreset.allCases.map(\.rawValue)
     }
 
     /// Every recording, collapsed to one entry per (microphone, environment) pairing so
@@ -199,7 +199,6 @@ final class AppModel {
 
     var canRecord: Bool {
         selectedMicrophone != nil
-            && !normalizedEnvironment.isEmpty
             && !isRecording
             && recordingTask == nil
     }
@@ -226,11 +225,7 @@ final class AppModel {
     // MARK: Menu bar control
 
     var effectivePriority: [String] {
-        guard let currentLocation else { return priority }
-        if let saved = locationPriorities[currentLocation] { return saved }
-        let ranked = samples.filter { $0.environment == currentLocation && $0.manualRank != nil }
-            .sorted { $0.manualRank! < $1.manualRank! }.map(\.microphoneID)
-        return ranked + priority.filter { !ranked.contains($0) }
+        locationPriorities[currentLocation.rawValue] ?? priority
     }
 
     var orderedMicrophones: [Microphone] {
@@ -286,7 +281,7 @@ final class AppModel {
         guard order.indices.contains(target) else { return }
         order.swapAt(index, target)
         let rest = effectivePriority.filter { !order.contains($0) }
-        savePriority(order + rest, location: currentLocation)
+        savePriority(order + rest, location: currentLocation.rawValue)
     }
 
     func applyAutoSwitch() {
@@ -311,7 +306,7 @@ final class AppModel {
     private func savePriority(_ order: [String], location: String?) {
         if let location {
             locationPriorities[location] = order
-            defaults.set(locationPriorities, forKey: "locationPriorities")
+            defaults.set(locationPriorities, forKey: "presetPriorities")
         } else {
             priority = order
             defaults.set(priority, forKey: Self.priorityKey)
@@ -319,31 +314,43 @@ final class AppModel {
         applyAutoSwitch()
     }
 
-    func addLocation(_ name: String) {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
-        if !locations.contains(name) {
-            locations.append(name)
-            defaults.set(locations, forKey: "locations")
+    private func migratePresetPriorities(legacySamples: [MicrophoneSample]) {
+        if let saved = defaults.dictionary(forKey: "presetPriorities") as? [String: [String]] {
+            for preset in LocationPreset.allCases {
+                locationPriorities[preset.rawValue] = saved[preset.rawValue] ?? priority
+            }
+        } else {
+            let legacy = defaults.dictionary(forKey: "locationPriorities") as? [String: [String]] ?? [:]
+            let active = defaults.string(forKey: "currentLocation")
+            // Keep the active legacy location's order first when folding locations into quiet.
+            let names = [active].compactMap { $0 } + legacy.keys.sorted()
+            for preset in LocationPreset.allCases {
+                let matchingNames = names.filter { LocationPreset.migrated(from: $0) == preset }
+                var order = matchingNames.flatMap { legacy[$0] ?? [] }
+                order += legacySamples.filter {
+                    LocationPreset.migrated(from: $0.environment) == preset && $0.manualRank != nil
+                }.sorted { $0.manualRank! < $1.manualRank! }.map(\.microphoneID)
+                order += priority
+                var unique: [String] = []
+                for id in order where !unique.contains(id) { unique.append(id) }
+                locationPriorities[preset.rawValue] = unique
+            }
         }
-        setLocation(name)
+        defaults.set(locationPriorities, forKey: "presetPriorities")
+        defaults.removeObject(forKey: "locations")
+        defaults.removeObject(forKey: "locationPriorities")
     }
 
-    func setLocation(_ location: String?) {
+    func setLocation(_ location: LocationPreset) {
         currentLocation = location
-        defaults.set(location, forKey: "currentLocation")
-        if let location { environmentText = location }
+        defaults.set(location.rawValue, forKey: "currentLocation")
         applyAutoSwitch()
     }
 
     func selectEnvironment(_ environment: String?) {
         libraryScope = .environment
-        selectedEnvironment = environment
-        if let environment { setLocation(environment) }
-    }
-
-    func useEnvironment(_ environment: String) {
-        environmentText = environment
+        selectedEnvironment = environment.map { LocationPreset.migrated(from: $0).rawValue }
+        if let environment { setLocation(LocationPreset.migrated(from: environment)) }
     }
 
     func selectLibraryScope(_ scope: LibraryScope) {
@@ -391,7 +398,7 @@ final class AppModel {
     }
 
     private func recordSample() async {
-        guard let microphone = selectedMicrophone, !normalizedEnvironment.isEmpty else { return }
+        guard let microphone = selectedMicrophone else { return }
         guard let localStore else {
             errorMessage = "Local storage is unavailable, so the recording cannot be created."
             return
@@ -399,7 +406,7 @@ final class AppModel {
 
         stopPlayback()
         let sampleID = UUID()
-        let environment = normalizedEnvironment
+        let environment = currentLocation.rawValue
         let shouldScore = betaScoring
         var recordingURL: URL?
         do {
@@ -465,7 +472,6 @@ final class AppModel {
             )
             try localStore.save(sample)
             samples.insert(sample, at: 0)
-            addLocation(environment)
             if libraryScope == .environment {
                 selectedEnvironment = environment
             }
@@ -544,8 +550,8 @@ final class AppModel {
     }
 
     func updateEnvironment(for sample: MicrophoneSample, to newValue: String) {
-        let normalized = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty, normalized != sample.environment else { return }
+        guard let preset = LocationPreset(rawValue: newValue), preset.rawValue != sample.environment else { return }
+        let normalized = preset.rawValue
         do {
             try localStore?.updateEnvironment(sampleID: sample.id, environment: normalized)
             if let index = samples.firstIndex(where: { $0.id == sample.id }) {
@@ -606,10 +612,6 @@ final class AppModel {
     func dismissMessage() {
         errorMessage = nil
         statusMessage = nil
-    }
-
-    private var normalizedEnvironment: String {
-        environmentText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

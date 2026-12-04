@@ -44,19 +44,12 @@ struct QuickRecordView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Environment")
+                    Text("Preset")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
-                    TextField("e.g. coffee shop — loud", text: environmentText)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(minWidth: 250)
-                        .onSubmit(record)
+                    PresetToggle(model: model)
+                        .frame(minWidth: 230, minHeight: 24)
                 }
-
-                Button("Add Location") {
-                    model.addLocation(model.environmentText)
-                }
-                .disabled(model.environmentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Button(action: record) {
                     Label("Record", systemImage: "record.circle")
@@ -67,21 +60,6 @@ struct QuickRecordView: View {
                 .disabled(!model.canRecord)
                 .keyboardShortcut(.return, modifiers: [.command])
             }
-
-            if !model.availableEnvironments.isEmpty {
-                HStack(spacing: 7) {
-                    Text("Recent:")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    ForEach(model.availableEnvironments.prefix(5), id: \.self) { environment in
-                        Button(environment) {
-                            model.useEnvironment(environment)
-                        }
-                        .buttonStyle(.borderless)
-                        .font(.caption)
-                    }
-                }
-            }
         }
         .padding(18)
         .cardStyle()
@@ -91,13 +69,6 @@ struct QuickRecordView: View {
         Binding(
             get: { model.selectedMicrophoneID },
             set: { model.selectedMicrophoneID = $0 }
-        )
-    }
-
-    private var environmentText: Binding<String> {
-        Binding(
-            get: { model.environmentText },
-            set: { model.environmentText = $0 }
         )
     }
 

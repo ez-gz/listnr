@@ -173,6 +173,26 @@ final class LocalStore {
         }
     }
 
+    func migrateLocationPresets(_ samples: [MicrophoneSample]) throws {
+        let changed = samples.filter {
+            $0.environment != LocationPreset.migrated(from: $0.environment).rawValue
+        }
+        guard !changed.isEmpty else { return }
+        try execute("BEGIN IMMEDIATE TRANSACTION;")
+        do {
+            for sample in changed {
+                try execute("UPDATE recordings SET environment = ? WHERE id = ?;") { statement in
+                    self.bind(LocationPreset.migrated(from: sample.environment).rawValue, to: statement, at: 1)
+                    self.bind(sample.id.uuidString, to: statement, at: 2)
+                }
+            }
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
+    }
+
     func updateEnvironment(sampleID: UUID, environment: String) throws {
         try execute("UPDATE recordings SET environment = ?, manual_rank = NULL WHERE id = ?;") { statement in
             self.bind(environment, to: statement, at: 1)

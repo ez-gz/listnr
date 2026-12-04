@@ -46,7 +46,7 @@ struct SampleLibraryView: View {
                 ContentUnavailableView(
                     "No samples yet",
                     systemImage: "waveform",
-                    description: Text("Record one above to establish a baseline for this environment.")
+                    description: Text("Record one above to establish a baseline for this preset.")
                 )
                 .frame(maxWidth: .infinity, minHeight: 190)
             } else if model.libraryScope == .environment && model.selectedEnvironment == nil {
@@ -55,7 +55,7 @@ struct SampleLibraryView: View {
                 ContentUnavailableView(
                     "No samples here",
                     systemImage: "line.3.horizontal.decrease.circle",
-                    description: Text("Choose another environment or record a new sample.")
+                    description: Text("Choose another preset or record a new sample.")
                 )
                 .frame(maxWidth: .infinity, minHeight: 170)
             } else {
@@ -70,9 +70,9 @@ struct SampleLibraryView: View {
 
     private var rankingContextLabel: String {
         if model.libraryScope == .global {
-            return "Ranking every sample across every environment"
+            return "Ranking every sample across both presets"
         }
-        return "Ranking only \(model.selectedEnvironment ?? "this environment")"
+        return "Ranking only \(model.selectedEnvironment ?? "this preset")"
     }
 
     private var environmentFilters: some View {
@@ -80,7 +80,7 @@ struct SampleLibraryView: View {
             HStack(spacing: 8) {
                 filterButton("Grouped overview", environment: nil)
                 ForEach(model.availableEnvironments, id: \.self) { environment in
-                    filterButton(environment, environment: environment)
+                    filterButton(LocationPreset.migrated(from: environment).title, environment: environment)
                 }
             }
         }
@@ -92,7 +92,7 @@ struct SampleLibraryView: View {
                 let groups = sortedGroups(in: environment)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text(environment)
+                        Text(LocationPreset.migrated(from: environment).title)
                             .font(.headline)
                         Text("\(groups.count)")
                             .font(.caption.monospacedDigit())
@@ -226,8 +226,6 @@ private struct SampleRow: View {
     let reorderBefore: (UUID) -> Void
     let updateEnvironment: (String) -> Void
 
-    @State private var isEditingEnvironment = false
-    @State private var environmentDraft: String
     @State private var isHovering = false
     @State private var isConfirmingDelete = false
 
@@ -259,7 +257,6 @@ private struct SampleRow: View {
         self.delete = delete
         self.reorderBefore = reorderBefore
         self.updateEnvironment = updateEnvironment
-        _environmentDraft = State(initialValue: current.environment)
     }
 
     private var scoreColor: Color {
@@ -287,15 +284,6 @@ private struct SampleRow: View {
             } else {
                 rowContent
             }
-        }
-        .alert("Edit environment", isPresented: $isEditingEnvironment) {
-            TextField("Environment", text: $environmentDraft)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") {
-                updateEnvironment(environmentDraft)
-            }
-        } message: {
-            Text("This moves the sample into the renamed environment.")
         }
         .confirmationDialog(
             "Delete this recording?",
@@ -347,15 +335,17 @@ private struct SampleRow: View {
                     }
                 }
                 HStack(spacing: 5) {
-                    Text(current.environment)
-                    Button {
-                        environmentDraft = current.environment
-                        isEditingEnvironment = true
+                    Menu {
+                        ForEach(LocationPreset.allCases) { preset in
+                            Button(preset.title) { updateEnvironment(preset.rawValue) }
+                                .disabled(current.environment == preset.rawValue)
+                        }
                     } label: {
-                        Image(systemName: "pencil")
+                        Text(LocationPreset.migrated(from: current.environment).title)
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Edit environment")
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .accessibilityLabel("Recording preset")
                     Text("·")
                     Text(current.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())
                     if !history.isEmpty {

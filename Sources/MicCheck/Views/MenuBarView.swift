@@ -8,18 +8,10 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            Picker("Location", selection: Binding(
-                get: { model.currentLocation },
-                set: { model.setLocation($0) }
-            )) {
-                Text("Global").tag(String?.none)
-                ForEach(model.availableEnvironments, id: \.self) { location in
-                    Text(location).tag(Optional(location))
-                }
-            }
-            .controlSize(.small)
-            .padding(.horizontal, 14)
-            .padding(.bottom, 10)
+            PresetToggle(model: model)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
             Divider().padding(.horizontal, 12)
 
             if model.microphones.isEmpty {
